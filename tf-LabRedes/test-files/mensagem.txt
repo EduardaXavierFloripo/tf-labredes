@@ -1,0 +1,9 @@
+Trabalho de Laboratório de Redes
+Protocolo RTP sobre UDP
+
+Teste realizado em:
+- Stop-and-Wait
+- Go-Back-N
+- Selective Repeat
+
+PUCRS 2026
