@@ -6,6 +6,12 @@ import srtp.connection.ConnectionInfo;
 import srtp.connection.Handshake;
 import srtp.protocol.GoBackNReceiver;
 import srtp.protocol.GoBackNSender;
+import srtp.protocol.Receiver;
+import srtp.protocol.SelectiveRepeatReceiver;
+import srtp.protocol.SelectiveRepeatSender;
+import srtp.protocol.Sender;
+import srtp.protocol.StopAndWaitReceiver;
+import srtp.protocol.StopAndWaitSender;
 
 public class Main {
 
@@ -23,46 +29,72 @@ public class Main {
             return;
         }
 
+        String protocol = args[0].toLowerCase();
+
         // RECEIVER
 
-        if (args[0].equals("--listen")) {
+        if (args[1].equals("--listen")) {
 
             int port =
-                    Integer.parseInt(args[1]);
+                    Integer.parseInt(args[2]);
 
             DatagramSocket socket =
                     new DatagramSocket(port);
 
             System.out.println(
-                    "[MAIN] NOVO");
+                    "[MAIN] aguardando conexão");
 
             ConnectionInfo connection =
                     Handshake.serverHandshake(
                             socket,
                             8);
 
-                GoBackNReceiver receiver =
+                Receiver receiver;
+
+switch (protocol) {
+
+    case "stopwait":
+        receiver =
+                new StopAndWaitReceiver(
+                        socket,
+                        connection);
+        break;
+
+    case "gobackn":
+        receiver =
                 new GoBackNReceiver(
                         socket,
                         connection);
+        break;
 
-            receiver.receiveFile(
-                    "arquivo_recebido.dat");
+    case "sr":
+        receiver =
+                new SelectiveRepeatReceiver(
+                        socket,
+                        connection);
+        break;
 
-            return;
-        }
+    default:
+        throw new IllegalArgumentException(
+                "Protocolo inválido");
+}
+
+        receiver.receiveFile(
+                "arquivo_recebido.dat");
+                return;
+                }
 
         
         // SENDER
         
         String ip =
-                args[0];
+                args[1];
 
         int port =
-                Integer.parseInt(args[1]);
+                Integer.parseInt(args[2]);
 
         String filePath =
-                args[2];
+                args[3];
 
         DatagramSocket socket =
                 new DatagramSocket();
@@ -74,12 +106,37 @@ public class Main {
                         port,
                         8);
 
-        GoBackNSender sender =
+       Sender sender;
+
+switch (protocol) {
+
+    case "stopwait":
+        sender =
+                new StopAndWaitSender(
+                        socket,
+                        connection);
+        break;
+
+    case "gobackn":
+        sender =
                 new GoBackNSender(
                         socket,
                         connection);
+        break;
 
-        sender.sendFile(filePath);
-    }
+    case "sr":
+        sender =
+                new SelectiveRepeatSender(
+                        socket,
+                        connection);
+        break;
+
+    default:
+        throw new IllegalArgumentException(
+                "Protocolo inválido");
 }
 
+        sender.sendFile(filePath);
+        }
+
+}
