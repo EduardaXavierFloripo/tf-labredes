@@ -15,14 +15,6 @@ import srtp.protocol.Sender;
 import srtp.protocol.StopAndWaitReceiver;
 import srtp.protocol.StopAndWaitSender;
 
-/**
- * Ponto de entrada do SRTP. O mesmo binário atende aos três modos (saw, gbn,
- * sr), selecionados por --mode, e aos dois papéis (receiver com --listen,
- * sender caso contrário).
- *
- * Modelo de portas: o receiver escuta na porta P; o sender envia dados para P e
- * escuta ACKs/NACKs em P+1.
- */
 public class Main {
 
     public static void main(String[] args) throws Exception {
@@ -70,7 +62,6 @@ public class Main {
                 return;
             }
 
-            // Sender escuta ACKs/NACKs em P+1.
             DatagramSocket socket = new DatagramSocket(port + 1);
 
             System.out.println(
@@ -94,7 +85,6 @@ public class Main {
         }
     }
 
-    // Parser simples de argumentos no formato "--chave valor" (e flag --listen).
     private static Map<String, String> parseArgs(String[] args) {
 
         Map<String, String> opts = new HashMap<>();

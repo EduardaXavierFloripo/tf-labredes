@@ -7,11 +7,6 @@ import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
-/**
- * Sender Stop-and-Wait: transmite um pacote por vez e aguarda o ACK
- * correspondente antes de enviar o próximo. Se o ACK não chega em 100ms, o
- * pacote é retransmitido.
- */
 public class StopAndWaitSender extends Sender {
 
     public StopAndWaitSender(
@@ -63,11 +58,9 @@ public class StopAndWaitSender extends Sender {
 
                 RTPPacket ack = receiveControl();
 
-                // Timeout ou CRC inválido: retransmite.
                 if (ack == null)
                     continue;
 
-                // Ignora SYN+ACK atrasado do handshake.
                 if (ack.isSyn())
                     continue;
 

@@ -23,25 +23,26 @@ public class RTPPacket {
         this.payload = new byte[0];
     }
 
-    // cria os 9 bytes do cabeçalho
+    // ---------- SERIALIZAÇÃO ----------
+
     public byte[] buildHeader() throws IOException {
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream dos = new DataOutputStream(baos);
 
-        int word1 = 0; // cria os primeiros 16 bits
+        int word1 = 0;
 
         if (syn)
-            word1 = word1 | (1 << 15); // liga o bit 15 - se for true ativa o syn
+            word1 = word1 | (1 << 15);
 
         if (fin)
-            word1 = word1 | (1 << 14); // liga o bit 14 - se for true ativa o fin
+            word1 = word1 | (1 << 14);
 
-        word1 =  word1 | (seq & 0x3FFF); // coloca o número de sequencias nos 14 bits restantes
+        word1 =  word1 | (seq & 0x3FFF);
 
         dos.writeShort(word1);
 
-        int word2 = 0; // cria ack flag, ack, nack 
+        int word2 = 0;
 
         if (ackFlag)
             word2 = word2 | (1 << 15);
@@ -49,18 +50,17 @@ public class RTPPacket {
         if (nack)
             word2 = word2 | (1 << 14);
 
-        word2 = word2 | (ack & 0x3FFF); // insere o ack 
+        word2 = word2 | (ack & 0x3FFF);
 
         dos.writeShort(word2);
 
-        dos.writeByte(length); // tamanho do cabeçalho de 8 bits (1byte) 
+        dos.writeByte(length);
 
-        dos.writeInt((int) crc32); // adiciona os 4 bytes do crc (verifica se os dados chegaram íntegros na rede)
+        dos.writeInt((int) crc32);
 
         return baos.toByteArray();
     }
 
-    // tranforma o pacote inteiro em bytes (cabeçalho + payload = pacote UDP)
     public byte[] toBytes() throws IOException {
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -73,7 +73,6 @@ public class RTPPacket {
         return baos.toByteArray();
     }
 
-    // transforma bytes em um objeto (pacote)
     public static RTPPacket fromBytes(byte[] data) throws IOException {
 
         RTPPacket packet = new RTPPacket();
@@ -111,7 +110,8 @@ public class RTPPacket {
         return packet;
     }
 
-    // método para calculo do crc 
+    // ---------- CRC ----------
+
     public byte[] buildPacketWithoutCRC() throws IOException {
 
         ByteArrayOutputStream baos =
@@ -168,6 +168,8 @@ public class RTPPacket {
                 ", payload=" + Arrays.toString(payload) +
                 '}';
     }
+
+    // ---------- GETTERS / SETTERS ----------
 
     public int getSeq() {
         return seq;

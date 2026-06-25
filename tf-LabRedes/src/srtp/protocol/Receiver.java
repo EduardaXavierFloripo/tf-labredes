@@ -9,14 +9,6 @@ import srtp.connection.ConnectionInfo;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
-/**
- * Classe base dos destinatários (receiver) do SRTP.
- *
- * Concentra as operações comuns às três variantes: recepção/validação de
- * pacotes, envio de pacotes de controle (ACK e NACK) e o encerramento two-way
- * (resposta de FIN+ACK ao FIN do sender). Cada variante implementa apenas a
- * sua política de aceitação/entrega em {@link #receiveFile(String)}.
- */
 public abstract class Receiver {
 
     protected DatagramSocket socket;
@@ -25,12 +17,10 @@ public abstract class Receiver {
 
     protected static final int BUFFER_SIZE = 1024;
 
-    // Espaço de sequência de 14 bits (0..16383).
     protected static final int SEQ_SPACE = 16384;
 
     protected static final int TIMEOUT = 100;
 
-    // Rodadas ociosas (timeouts consecutivos) toleradas antes de encerrar.
     protected static final int FIN_IDLE_ROUNDS = 10;
 
     public Receiver(
@@ -41,9 +31,8 @@ public abstract class Receiver {
         this.connection = connection;
     }
 
-    // Recebe e valida um pacote. Retorna null em timeout (quando há SoTimeout)
-    // ou quando o CRC32 é inválido — pacote corrompido é descartado
-    // silenciosamente, sem envio de NACK (especificação).
+    // ---------- RECEPÇÃO ----------
+
     protected RTPPacket receivePacket()
             throws IOException {
 
@@ -68,9 +57,8 @@ public abstract class Receiver {
         return pkt;
     }
 
-    // Envia um pacote de controle ao sender.
-    // nack=false → ACK (flag ACK ligada); nack=true → NACK (flag NACK ligada).
-    // Em ambos os casos o campo ACK carrega o número de sequência relevante.
+    // ---------- CONTROLE (ACK / NACK) ----------
+
     protected void sendControl(int seqNumber, boolean nack)
             throws IOException {
 
@@ -102,9 +90,8 @@ public abstract class Receiver {
         sendControl(seq, true);
     }
 
-    // Encerramento two-way: aguarda o FIN do sender e responde FIN+ACK.
-    // Enquanto o FIN não chega, reconfirma eventuais retransmissões de dados
-    // (o sender ainda não recebeu nosso último ACK) para que ele possa avançar.
+    // ---------- ENCERRAMENTO ----------
+
     protected void ackFinAndClose()
             throws IOException {
 
@@ -142,7 +129,6 @@ public abstract class Receiver {
                 return;
             }
 
-            // Retransmissão de dado: reconfirma para o sender destravar.
             sendAck(pkt.getSeq());
         }
     }

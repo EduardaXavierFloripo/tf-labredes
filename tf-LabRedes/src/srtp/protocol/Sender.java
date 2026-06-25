@@ -9,34 +9,22 @@ import srtp.connection.ConnectionInfo;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
-/**
- * Classe base dos remetentes (sender) do SRTP.
- *
- * Concentra as operações comuns às três variantes (Stop-and-Wait, GBN e SR):
- * envio de pacotes, recepção de pacotes de controle (ACK/NACK), o encerramento
- * two-way (FIN / FIN+ACK) e as métricas usadas no relatório. Cada variante
- * implementa apenas a sua política de janela em {@link #sendFile(String)}.
- */
 public abstract class Sender {
 
     protected DatagramSocket socket;
 
     protected ConnectionInfo connection;
 
-    // Timeout fixo de 100ms exigido pela especificação.
     protected static final int TIMEOUT = 100;
 
     protected static final int BUFFER_SIZE = 1024;
 
-    // Espaço de sequência de 14 bits (0..16383).
     protected static final int SEQ_SPACE = 16384;
 
-    // Tentativas de retransmissão do FIN no encerramento.
     protected static final int MAX_FIN_RETRIES = 20;
 
-    // Métricas de desempenho (lidas pelo relatório).
-    protected long bytesEnviados = 0;   // goodput: bytes úteis transferidos
-    protected int retransmissoes = 0;   // número total de retransmissões
+    protected long bytesEnviados = 0;
+    protected int retransmissoes = 0;
 
     public Sender(
             DatagramSocket socket,
@@ -46,7 +34,8 @@ public abstract class Sender {
         this.connection = connection;
     }
 
-    // Serializa o pacote (cabeçalho + payload) e o envia ao receiver.
+    // ---------- ENVIO / RECEPÇÃO ----------
+
     protected void sendPacket(RTPPacket packet)
             throws IOException {
 
@@ -62,9 +51,6 @@ public abstract class Sender {
         socket.send(dg);
     }
 
-    // Recebe um pacote de controle (ACK/NACK).
-    // Retorna null em timeout ou quando o CRC32 é inválido — nesses casos o
-    // pacote é descartado e a retransmissão fica a cargo do timeout do sender.
     protected RTPPacket receiveControl()
             throws IOException {
 
@@ -89,8 +75,8 @@ public abstract class Sender {
         return pkt;
     }
 
-    // Encerramento two-way: envia FIN (Length=0) e aguarda FIN+ACK,
-    // retransmitindo enquanto a confirmação não chega.
+    // ---------- ENCERRAMENTO ----------
+
     protected void closeConnection()
             throws IOException {
 
@@ -115,10 +101,10 @@ public abstract class Sender {
                 return;
             }
         }
-        // Sem confirmação após as tentativas: encerra mesmo assim.
     }
 
-    // Imprime as métricas (bytes, tempo, throughput e retransmissões).
+    // ---------- MÉTRICAS ----------
+
     protected void printStats(long elapsedNanos) {
 
         double segundos = elapsedNanos / 1_000_000_000.0;

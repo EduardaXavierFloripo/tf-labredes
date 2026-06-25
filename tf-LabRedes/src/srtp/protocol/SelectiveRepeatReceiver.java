@@ -9,18 +9,6 @@ import srtp.connection.ConnectionInfo;
 import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 
-/**
- * Receiver Selective Repeat: aceita e bufferiza pacotes fora de ordem dentro da
- * janela, confirmando cada um individualmente (ACK por pacote). Ao detectar uma
- * lacuna (pacote além do esperado), sinaliza a flag NACK carregando o número de
- * sequência do pacote faltante. A entrega à aplicação é feita em ordem, à
- * medida que as lacunas são preenchidas.
- *
- * O fim do stream (Length < 255) só encerra a sessão quando o último pacote é
- * efetivamente entregue em ordem — caso contrário, um último pacote que chega
- * antes de lacunas anteriores encerraria a transferência com o arquivo
- * incompleto.
- */
 public class SelectiveRepeatReceiver extends Receiver {
 
     public SelectiveRepeatReceiver(
@@ -34,7 +22,7 @@ public class SelectiveRepeatReceiver extends Receiver {
     public void receiveFile(String destinationPath)
             throws Exception {
 
-        socket.setSoTimeout(0);   // bloqueia indefinidamente por dados
+        socket.setSoTimeout(0);
 
         List<byte[]> deliveredChunks =
                 new ArrayList<>();
@@ -44,7 +32,7 @@ public class SelectiveRepeatReceiver extends Receiver {
 
         int expectedSeq = 0;
 
-        int lastSeq = -1;         // SEQ do último pacote do stream (Length < 255)
+        int lastSeq = -1;
 
         boolean finished = false;
 
@@ -52,7 +40,6 @@ public class SelectiveRepeatReceiver extends Receiver {
 
             RTPPacket packet = receivePacket();
 
-            // CRC inválido: descarta silenciosamente.
             if (packet == null)
                 continue;
 
@@ -65,22 +52,21 @@ public class SelectiveRepeatReceiver extends Receiver {
 
             System.out.println("[SR-RECEIVER] Recebido SEQ=" + seq);
 
-            // ACK individual do pacote recebido.
+            // ACK INDIVIDUAL
             sendAck(seq);
 
-            // Lacuna: pacote além do esperado → pede o faltante via NACK.
+            // LACUNA: NACK do faltante
             if (seq > expectedSeq) {
                 System.out.println("[SR-RECEIVER] Lacuna. NACK=" + expectedSeq);
                 sendNack(expectedSeq);
             }
 
-            // Entrega em ordem tudo o que estiver contíguo a partir do esperado.
+            // ENTREGA EM ORDEM
             while (receiveBuffer.containsKey(expectedSeq)) {
                 deliveredChunks.add(receiveBuffer.remove(expectedSeq));
                 expectedSeq = (expectedSeq + 1) % SEQ_SPACE;
             }
 
-            // Encerra apenas quando o último pacote já foi entregue em ordem.
             if (lastSeq >= 0 && expectedSeq > lastSeq)
                 finished = true;
         }

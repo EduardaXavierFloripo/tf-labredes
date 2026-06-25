@@ -7,14 +7,6 @@ import srtp.connection.ConnectionInfo;
 import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 
-/**
- * Receiver Stop-and-Wait: aceita apenas o pacote na ordem esperada e o confirma
- * com ACK. Pacotes com CRC inválido são descartados silenciosamente.
- *
- * Uma duplicata de pacote já entregue (SEQ diferente do esperado) é
- * re-confirmada: sem isso, a perda de um ACK levaria o sender a retransmitir
- * indefinidamente um pacote que o receiver continuaria descartando (deadlock).
- */
 public class StopAndWaitReceiver extends Receiver {
 
     public StopAndWaitReceiver(
@@ -28,7 +20,7 @@ public class StopAndWaitReceiver extends Receiver {
     public void receiveFile(String destinationPath)
             throws Exception {
 
-        socket.setSoTimeout(0);   // bloqueia indefinidamente por dados
+        socket.setSoTimeout(0);
 
         List<byte[]> receivedChunks =
                 new ArrayList<>();
@@ -41,14 +33,12 @@ public class StopAndWaitReceiver extends Receiver {
 
             RTPPacket packet = receivePacket();
 
-            // CRC inválido: descarta silenciosamente.
             if (packet == null)
                 continue;
 
             if (packet.getSeq() != expectedSeq) {
 
-                // Duplicata de pacote já entregue: re-confirma o último
-                // recebido em ordem para o sender poder avançar.
+                // re-confirma duplicata
                 sendAck((expectedSeq - 1 + SEQ_SPACE) % SEQ_SPACE);
                 continue;
             }
@@ -61,7 +51,6 @@ public class StopAndWaitReceiver extends Receiver {
 
             expectedSeq = (expectedSeq + 1) % SEQ_SPACE;
 
-            // Último pacote do stream: Length < 255.
             if (packet.getLength() < FileManager.CHUNK_SIZE)
                 finished = true;
         }

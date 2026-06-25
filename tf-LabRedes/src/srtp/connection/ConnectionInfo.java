@@ -2,13 +2,13 @@ package srtp.connection;
 
 import java.net.InetAddress;
 
-//funciona como uma "ficha para a conexão", já que depois que o handshake termina precisa ter um lugar para guardar as informações da sessão
 public class ConnectionInfo {
-    private InetAddress ipRemoto;//guarda o ip do outro lado da conexão
 
-    private int portaRemota;//guarda a porta UDP do outro lado
+    private InetAddress ipRemoto;
 
-    private int janelaNegociada;//Guarda a janela negociada durante o handshake.
+    private int portaRemota;
+
+    private int janelaNegociada;
 
     public ConnectionInfo(
             InetAddress remoteAddress,
@@ -32,4 +32,3 @@ public class ConnectionInfo {
         return janelaNegociada;
     }
 }
-

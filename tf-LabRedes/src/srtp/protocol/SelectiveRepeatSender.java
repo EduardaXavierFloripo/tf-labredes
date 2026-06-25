@@ -11,15 +11,6 @@ import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
-/**
- * Sender Selective Repeat: mantém uma janela de até N pacotes em trânsito, com
- * um temporizador individual por pacote. ACKs são individuais — ACK(n) confirma
- * apenas o pacote n. Em caso de timeout individual ou NACK, retransmite somente
- * o pacote não confirmado correspondente.
- *
- * O socket usa um timeout curto (poll) para que os temporizadores individuais
- * possam ser verificados sem bloquear até 100ms a cada iteração.
- */
 public class SelectiveRepeatSender extends Sender {
 
     private static final int POLL = 20;
@@ -60,7 +51,7 @@ public class SelectiveRepeatSender extends Sender {
 
         while (base < chunks.size()) {
 
-            // Envia novos pacotes dentro da janela.
+            // ENVIA DENTRO DA JANELA
             while (nextSeqNum < base + windowSize
                     && nextSeqNum < chunks.size()) {
 
@@ -75,14 +66,13 @@ public class SelectiveRepeatSender extends Sender {
                 nextSeqNum++;
             }
 
-            // Recebe ACK ou NACK (null = nada chegou neste poll).
+            // RECEBE ACK / NACK
             RTPPacket resp = receiveControl();
 
             if (resp != null && !resp.isSyn()) {
 
                 if (resp.isNack()) {
 
-                    // Retransmite apenas o pacote faltante indicado.
                     int faltante = resp.getAck();
 
                     if (!ackedPackets.contains(faltante)
@@ -99,13 +89,12 @@ public class SelectiveRepeatSender extends Sender {
                     ackedPackets.add(resp.getAck());
                     System.out.println("[SR] ACK=" + resp.getAck());
 
-                    // Desliza a base sobre os pacotes já confirmados.
                     while (ackedPackets.contains(base))
                         base++;
                 }
             }
 
-            // Verifica os temporizadores individuais.
+            // VERIFICA TIMERS INDIVIDUAIS
             long agora = System.currentTimeMillis();
 
             for (int seq = base; seq < nextSeqNum; seq++) {

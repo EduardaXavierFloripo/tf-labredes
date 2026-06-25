@@ -1,4 +1,3 @@
-
 package srtp.file;
 
 import java.io.IOException;
@@ -9,16 +8,8 @@ import java.util.List;
 
 public class FileManager {
 
-    
-     //Tamanho máximo do payload definido pelo protocolo.
-    
     public static final int CHUNK_SIZE = 255;
 
-   
-     //Lê um arquivo inteiro para memória.
-     //@param filePath caminho do arquivo
-     //@return conteúdo do arquivo em bytes
-     
     public static byte[] readFile(String filePath)
             throws IOException {
 
@@ -26,11 +17,6 @@ public class FileManager {
                 Path.of(filePath));
     }
 
-    
-     //Divide um vetor de bytes em blocos de 255 bytes.
-     //@param data conteúdo do arquivo
-     //@return lista de chunks
-     
     public static List<byte[]> splitIntoChunks(
             byte[] data) {
 
@@ -61,10 +47,6 @@ public class FileManager {
             offset += currentChunkSize;
         }
 
-        
-         // Arquivo múltiplo exato de 255 bytes.
-         // Precisamos enviar posteriormente um pacote com Length = 0.
-         
         if (data.length % CHUNK_SIZE == 0) {
 
             chunks.add(new byte[0]);
@@ -73,10 +55,6 @@ public class FileManager {
         return chunks;
     }
 
-        // Salva bytes em um arquivo.
-        //@param filePath caminho de destino
-        // @param data conteúdo
-     
     public static void writeFile(
             String filePath,
             byte[] data)
@@ -87,12 +65,6 @@ public class FileManager {
                 data);
     }
 
-    /**
-     * Junta vários chunks em um único vetor.
-     *
-     * @param chunks lista de blocos recebidos
-     * @return arquivo reconstruído
-     */
     public static byte[] mergeChunks(
             List<byte[]> chunks)
             throws IOException {
@@ -123,4 +95,3 @@ public class FileManager {
         return result;
     }
 }
-
