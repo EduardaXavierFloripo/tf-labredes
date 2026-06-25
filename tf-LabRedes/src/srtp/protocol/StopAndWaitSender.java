@@ -1,6 +1,5 @@
 package srtp.protocol;
 
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.util.List;
 import srtp.connection.ConnectionInfo;
@@ -8,19 +7,21 @@ import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
+/**
+ * Sender Stop-and-Wait: transmite um pacote por vez e aguarda o ACK
+ * correspondente antes de enviar o próximo. Se o ACK não chega em 100ms, o
+ * pacote é retransmitido.
+ */
 public class StopAndWaitSender extends Sender {
 
-    private static final int TIMEOUT = 100;
-    private static final int BUFFER_SIZE = 1024;
-
     public StopAndWaitSender(
-        DatagramSocket socket,
-        ConnectionInfo connection)
-        throws Exception {
+            DatagramSocket socket,
+            ConnectionInfo connection)
+            throws Exception {
 
-    super(socket, connection);
+        super(socket, connection);
 
-    socket.setSoTimeout(TIMEOUT);
+        socket.setSoTimeout(TIMEOUT);
     }
 
     @Override
@@ -33,101 +34,54 @@ public class StopAndWaitSender extends Sender {
         List<byte[]> chunks =
                 FileManager.splitIntoChunks(fileData);
 
+        bytesEnviados = fileData.length;
+
+        long inicio = System.nanoTime();
+
         int seq = 0;
 
         for (byte[] chunk : chunks) {
 
-            boolean ackReceived = false;
-
-            RTPPacket packet =
-                    new RTPPacket();
-
+            RTPPacket packet = new RTPPacket();
             packet.setSeq(seq);
-
             packet.setPayload(chunk);
-
             CRCUtil.attachCRC(packet);
 
-            byte[] packetData =
-                    packet.toBytes();
+            boolean primeiraTentativa = true;
+            boolean ackReceived = false;
 
             while (!ackReceived) {
 
-                try {
+                sendPacket(packet);
 
-                    DatagramPacket udpPacket =
-                            new DatagramPacket(
-                                    packetData,
-                                    packetData.length,
-                                    connection.getIpRemoto(),
-                                    connection.getPortaRemota());
+                if (!primeiraTentativa)
+                    retransmissoes++;
 
-                    socket.send(udpPacket);
+                primeiraTentativa = false;
 
-                    System.out.println(
-                            "[SENDER] Pacote enviado SEQ="
-                                    + seq);
+                System.out.println("[SAW] Enviado SEQ=" + seq);
 
-                    byte[] buffer =
-                            new byte[BUFFER_SIZE];
+                RTPPacket ack = receiveControl();
 
-                    DatagramPacket ackDatagram =
-                            new DatagramPacket(
-                                    buffer,
-                                    buffer.length);
+                // Timeout ou CRC inválido: retransmite.
+                if (ack == null)
+                    continue;
 
-                    socket.receive(ackDatagram);
+                // Ignora SYN+ACK atrasado do handshake.
+                if (ack.isSyn())
+                    continue;
 
-                    byte[] ackBytes =
-                            new byte[
-                                    ackDatagram.getLength()
-                                    ];
-
-                    System.arraycopy(
-                            ackDatagram.getData(),
-                            0,
-                            ackBytes,
-                            0,
-                            ackDatagram.getLength());
-
-                    RTPPacket ack =
-                            RTPPacket.fromBytes(
-                                    ackBytes);
-
-                    if (!CRCUtil.validate(ack)) {
-
-                        System.out.println(
-                                "[SENDER] ACK com CRC inválido");
-
-                        continue;
-                    }
-
-                    if (ack.isAckFlag()
-                            && ack.getAck() == seq) {
-
-                        System.out.println(
-                                "[SENDER] ACK recebido para SEQ="
-                                        + seq);
-
-                        ackReceived = true;
-                    }
-
-                } catch (java.net.SocketTimeoutException e) {
-
-                    System.out.println(
-                            "[SENDER] Timeout do pacote "
-                                    + seq
-                                    + ". Retransmitindo...");
+                if (ack.isAckFlag() && ack.getAck() == seq) {
+                    System.out.println("[SAW] ACK=" + seq);
+                    ackReceived = true;
                 }
             }
 
-            seq++;
-
-            seq %= 16384;
+            seq = (seq + 1) % SEQ_SPACE;
         }
 
-        System.out.println(
-                "[SENDER] Arquivo enviado com sucesso");
+        closeConnection();
+
+        printStats(System.nanoTime() - inicio);
     }
 }
-

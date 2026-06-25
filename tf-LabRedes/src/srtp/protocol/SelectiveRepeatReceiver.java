@@ -1,17 +1,27 @@
-
 package srtp.protocol;
 
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import srtp.connection.ConnectionInfo;
 import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
-import srtp.util.CRCUtil;
 
+/**
+ * Receiver Selective Repeat: aceita e bufferiza pacotes fora de ordem dentro da
+ * janela, confirmando cada um individualmente (ACK por pacote). Ao detectar uma
+ * lacuna (pacote além do esperado), sinaliza a flag NACK carregando o número de
+ * sequência do pacote faltante. A entrega à aplicação é feita em ordem, à
+ * medida que as lacunas são preenchidas.
+ *
+ * O fim do stream (Length < 255) só encerra a sessão quando o último pacote é
+ * efetivamente entregue em ordem — caso contrário, um último pacote que chega
+ * antes de lacunas anteriores encerraria a transferência com o arquivo
+ * incompleto.
+ */
 public class SelectiveRepeatReceiver extends Receiver {
-
-    private static final int BUFFER_SIZE = 1024;
 
     public SelectiveRepeatReceiver(
             DatagramSocket socket,
@@ -24,6 +34,8 @@ public class SelectiveRepeatReceiver extends Receiver {
     public void receiveFile(String destinationPath)
             throws Exception {
 
+        socket.setSoTimeout(0);   // bloqueia indefinidamente por dados
+
         List<byte[]> deliveredChunks =
                 new ArrayList<>();
 
@@ -32,103 +44,53 @@ public class SelectiveRepeatReceiver extends Receiver {
 
         int expectedSeq = 0;
 
+        int lastSeq = -1;         // SEQ do último pacote do stream (Length < 255)
+
         boolean finished = false;
 
         while (!finished) {
 
-            byte[] buffer =
-                    new byte[BUFFER_SIZE];
+            RTPPacket packet = receivePacket();
 
-            DatagramPacket udpPacket =
-                    new DatagramPacket(
-                            buffer,
-                            buffer.length);
-
-            socket.receive(udpPacket);
-
-            byte[] packetBytes =
-                    Arrays.copyOf(
-                            udpPacket.getData(),
-                            udpPacket.getLength());
-
-            RTPPacket packet =
-                    RTPPacket.fromBytes(
-                            packetBytes);
-
-            if (!CRCUtil.validate(packet)) {
-
-                System.out.println(
-                        "[SR-RECEIVER] CRC inválido");
-
+            // CRC inválido: descarta silenciosamente.
+            if (packet == null)
                 continue;
+
+            int seq = packet.getSeq();
+
+            if (packet.getLength() < FileManager.CHUNK_SIZE)
+                lastSeq = seq;
+
+            receiveBuffer.put(seq, packet.getPayload());
+
+            System.out.println("[SR-RECEIVER] Recebido SEQ=" + seq);
+
+            // ACK individual do pacote recebido.
+            sendAck(seq);
+
+            // Lacuna: pacote além do esperado → pede o faltante via NACK.
+            if (seq > expectedSeq) {
+                System.out.println("[SR-RECEIVER] Lacuna. NACK=" + expectedSeq);
+                sendNack(expectedSeq);
             }
 
-            int seq =
-                    packet.getSeq();
-
-            receiveBuffer.put(
-                    seq,
-                    packet.getPayload());
-
-            System.out.println(
-                    "[SR-RECEIVER] Recebido SEQ="
-                            + seq);
-
-            // ACK individual
-
-            RTPPacket ack =
-                    new RTPPacket();
-
-            ack.setAckFlag(true);
-
-            ack.setAck(seq);
-
-            CRCUtil.attachCRC(ack);
-
-            byte[] ackBytes =
-                    ack.toBytes();
-
-            DatagramPacket ackPacket =
-                    new DatagramPacket(
-                            ackBytes,
-                            ackBytes.length,
-                            connection.getIpRemoto(),
-                            connection.getPortaRemota());
-
-            socket.send(ackPacket);
-
-            // entrega em ordem
-
-            while (
-                    receiveBuffer.containsKey(
-                            expectedSeq)) {
-
-                deliveredChunks.add(
-                        receiveBuffer.remove(
-                                expectedSeq));
-
-                expectedSeq++;
-
-                expectedSeq %= 16384;
+            // Entrega em ordem tudo o que estiver contíguo a partir do esperado.
+            while (receiveBuffer.containsKey(expectedSeq)) {
+                deliveredChunks.add(receiveBuffer.remove(expectedSeq));
+                expectedSeq = (expectedSeq + 1) % SEQ_SPACE;
             }
 
-            if (packet.getLength()
-                    < FileManager.CHUNK_SIZE) {
-
+            // Encerra apenas quando o último pacote já foi entregue em ordem.
+            if (lastSeq >= 0 && expectedSeq > lastSeq)
                 finished = true;
-            }
         }
-
-        byte[] rebuilt =
-                FileManager.mergeChunks(
-                        deliveredChunks);
 
         FileManager.writeFile(
                 destinationPath,
-                rebuilt);
+                FileManager.mergeChunks(deliveredChunks));
 
-        System.out.println(
-                "[SR-RECEIVER] Arquivo salvo.");
+        System.out.println("[SR-RECEIVER] Arquivo salvo em: " + destinationPath);
+
+        ackFinAndClose();
     }
 }
-

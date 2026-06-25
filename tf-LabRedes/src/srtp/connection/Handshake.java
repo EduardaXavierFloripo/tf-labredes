@@ -3,268 +3,190 @@ package srtp.connection;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
+import java.util.Arrays;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
+/**
+ * Estabelecimento de conexão SRTP (three-way handshake).
+ *
+ * O iniciador (sender) propõe sua janela no campo Length do SYN; o receiver
+ * responde com a sua no SYN+ACK; a janela efetiva é o menor dos dois valores.
+ * SEQ e ACK são 0 durante o handshake.
+ *
+ * Ambos os lados usam timeout de 100ms e retransmissão para sobreviver à perda
+ * de pacotes (cenários P1–P4). Caso o ACK final se perca, o receiver conclui o
+ * handshake ao receber o primeiro pacote de dados (ACK implícito), evitando o
+ * deadlock que ocorreria com um receive() bloqueante sem timeout.
+ */
 public class Handshake {
 
+    private static final int BUFFER_SIZE = 1024;
+    private static final int TIMEOUT = 100;
+    private static final int MAX_RETRIES = 50;
 
-private static final int BUFFER_SIZE = 1024;
+    /**
+     * Handshake executado pelo CLIENTE (sender): envia SYN, aguarda SYN+ACK
+     * e responde com o ACK final.
+     */
+    public static ConnectionInfo clientHandshake(
+            DatagramSocket socket,
+            InetAddress receiverAddress,
+            int receiverPort,
+            int proposedWindow) throws Exception {
 
-/**
- * Handshake executado pelo CLIENTE (Sender).
- *
- * Fluxo:
- * SYN
- * ↓
- * SYN+ACK
- * ↓
- * ACK
- */
-public static ConnectionInfo clientHandshake(
-        DatagramSocket socket,
-        InetAddress receiverAddress,
-        int receiverPort,
-        int proposedWindow) throws Exception {
+        socket.setSoTimeout(TIMEOUT);
 
-    
-    //  CRIA E ENVIA SYN
+        // Monta o SYN com a janela proposta no campo Length.
+        RTPPacket syn = new RTPPacket();
+        syn.setSyn(true);
+        syn.setLength(proposedWindow);
+        CRCUtil.attachCRC(syn);
 
-    RTPPacket syn = new RTPPacket();
+        for (int tentativa = 0; tentativa < MAX_RETRIES; tentativa++) {
 
-    syn.setSyn(true);
+            send(socket, syn, receiverAddress, receiverPort);
+            System.out.println("[CLIENT] SYN enviado");
 
-    // durante o handshake o campo Length
-    // representa o tamanho da janela proposta
-    syn.setLength(proposedWindow);
+            RTPPacket synAck = receive(socket);
 
-    CRCUtil.attachCRC(syn);
+            // Timeout ou pacote inválido: retransmite o SYN.
+            if (synAck == null
+                    || !synAck.isSyn()
+                    || !synAck.isAckFlag()) {
+                continue;
+            }
 
-    byte[] synData = syn.toBytes();
+            System.out.println("[CLIENT] SYN+ACK recebido");
 
-    DatagramPacket synPacket =
-            new DatagramPacket(
-                    synData,
-                    synData.length,
-                    receiverAddress,
-                    receiverPort);
+            // Envia o ACK final. Se ele se perder, o receiver conclui o
+            // handshake ao receber o primeiro pacote de dados (ACK implícito).
+            RTPPacket ack = new RTPPacket();
+            ack.setAckFlag(true);
+            CRCUtil.attachCRC(ack);
+            send(socket, ack, receiverAddress, receiverPort);
+            System.out.println("[CLIENT] ACK enviado");
 
-    socket.send(synPacket);
+            int negotiatedWindow =
+                    Math.min(proposedWindow, synAck.getLength());
 
-    System.out.println("[CLIENT] SYN enviado");
-
-    // ESPERA SYN+ACK
-    
-    byte[] buffer =
-            new byte[BUFFER_SIZE];
-
-    DatagramPacket response =
-            new DatagramPacket(
-                    buffer,
-                    buffer.length);
-
-    socket.receive(response);
-
-    byte[] receivedData =
-            new byte[response.getLength()];
-
-    System.arraycopy(
-            response.getData(),
-            0,
-            receivedData,
-            0,
-            response.getLength());
-
-    RTPPacket synAck =
-            RTPPacket.fromBytes(receivedData);
-
-    if (!CRCUtil.validate(synAck)) {
-        throw new Exception(
-                "CRC inválido no SYN+ACK");
-    }
-
-    if (!synAck.isSyn()
-            || !synAck.isAckFlag()) {
+            return new ConnectionInfo(
+                    receiverAddress, receiverPort, negotiatedWindow);
+        }
 
         throw new Exception(
-                "Esperado SYN+ACK");
+                "Handshake falhou: SYN+ACK não recebido após "
+                        + MAX_RETRIES + " tentativas");
     }
 
-    System.out.println(
-            "[CLIENT] SYN+ACK recebido");
+    /**
+     * Handshake executado pelo SERVIDOR (receiver): aguarda SYN, responde
+     * SYN+ACK e confirma o estabelecimento ao receber o ACK final.
+     */
+    public static ConnectionInfo serverHandshake(
+            DatagramSocket socket,
+            int localWindow) throws Exception {
 
-    
-    // ENVIA ACK FINAL
-    
+        socket.setSoTimeout(TIMEOUT);
 
-    RTPPacket ack = new RTPPacket();
+        // 1. Aguarda indefinidamente por um SYN válido.
+        InetAddress clientAddress = null;
+        int clientPort = 0;
+        int proposedWindow = 0;
 
-    ack.setAckFlag(true);
+        boolean synRecebido = false;
 
-    CRCUtil.attachCRC(ack);
+        while (!synRecebido) {
 
-    byte[] ackData =
-            ack.toBytes();
+            byte[] buffer = new byte[BUFFER_SIZE];
+            DatagramPacket req =
+                    new DatagramPacket(buffer, buffer.length);
 
-    DatagramPacket ackPacket =
-            new DatagramPacket(
-                    ackData,
-                    ackData.length,
-                    receiverAddress,
-                    receiverPort);
+            try {
+                socket.receive(req);
+            } catch (SocketTimeoutException e) {
+                continue;   // ninguém conectou ainda; segue esperando
+            }
 
-    socket.send(ackPacket);
+            RTPPacket pkt =
+                    RTPPacket.fromBytes(
+                            Arrays.copyOf(req.getData(), req.getLength()));
 
-    System.out.println(
-            "[CLIENT] ACK enviado");
+            if (!CRCUtil.validate(pkt) || !pkt.isSyn())
+                continue;
 
-    // NEGOCIAÇÃO DA JANELA
+            clientAddress = req.getAddress();
+            clientPort = req.getPort();        // porta de controle do sender (P+1)
+            proposedWindow = pkt.getLength();
+            synRecebido = true;
+        }
 
-    int negotiatedWindow =
-            Math.min(
-                    proposedWindow,
-                    synAck.getLength());
+        System.out.println("[SERVER] SYN recebido");
 
-    return new ConnectionInfo(
-            receiverAddress,
-            receiverPort,
-            negotiatedWindow);
-}
+        int negotiatedWindow =
+                Math.min(proposedWindow, localWindow);
 
-/**
- * Handshake executado pelo SERVIDOR (Receiver).
- *
- * Fluxo:
- * recebe SYN
- * ↓
- * envia SYN+ACK
- * ↓
- * recebe ACK
- */
-public static ConnectionInfo serverHandshake(
-        DatagramSocket socket,
-        int localWindow) throws Exception {
+        // 2. Envia SYN+ACK e aguarda o ACK final, retransmitindo se necessário.
+        RTPPacket synAck = new RTPPacket();
+        synAck.setSyn(true);
+        synAck.setAckFlag(true);
+        synAck.setLength(localWindow);
+        CRCUtil.attachCRC(synAck);
 
-    byte[] buffer =
-            new byte[BUFFER_SIZE];
+        for (int tentativa = 0; tentativa < MAX_RETRIES; tentativa++) {
 
-    DatagramPacket request =
-            new DatagramPacket(
-                    buffer,
-                    buffer.length);
+            send(socket, synAck, clientAddress, clientPort);
+            System.out.println("[SERVER] SYN+ACK enviado");
 
-    
-    // ESPERA SYN
+            RTPPacket resp = receive(socket);
 
-    socket.receive(request);
+            if (resp == null)
+                continue;   // ACK não chegou: retransmite o SYN+ACK
 
-    byte[] receivedData =
-            new byte[request.getLength()];
+            // Tanto o ACK final quanto um primeiro pacote de dados (ACK
+            // implícito) confirmam o estabelecimento. Se for dado, ele é
+            // descartado aqui e será retransmitido pelo sender no timeout.
+            System.out.println("[SERVER] handshake concluído");
+            break;
+        }
 
-    System.arraycopy(
-            request.getData(),
-            0,
-            receivedData,
-            0,
-            request.getLength());
-
-    RTPPacket syn =
-            RTPPacket.fromBytes(
-                    receivedData);
-
-    if (!CRCUtil.validate(syn)) {
-        throw new Exception(
-                "CRC inválido no SYN");
+        return new ConnectionInfo(
+                clientAddress, clientPort, negotiatedWindow);
     }
 
-    if (!syn.isSyn()) {
-        throw new Exception(
-                "Esperado pacote SYN");
+    // Serializa e envia um pacote para o endereço/porta indicados.
+    private static void send(
+            DatagramSocket socket,
+            RTPPacket packet,
+            InetAddress address,
+            int port) throws Exception {
+
+        byte[] data = packet.toBytes();
+        socket.send(new DatagramPacket(data, data.length, address, port));
     }
 
-    System.out.println(
-            "[SERVER] SYN recebido");
+    // Recebe um pacote válido. Retorna null em timeout ou CRC inválido.
+    private static RTPPacket receive(DatagramSocket socket)
+            throws Exception {
 
-    InetAddress clientAddress =
-            request.getAddress();
+        byte[] buffer = new byte[BUFFER_SIZE];
+        DatagramPacket dg =
+                new DatagramPacket(buffer, buffer.length);
 
-    int clientPort =
-            request.getPort();
+        try {
+            socket.receive(dg);
+        } catch (SocketTimeoutException e) {
+            return null;
+        }
 
-    // 2. ENVIA SYN+ACK
+        RTPPacket pkt =
+                RTPPacket.fromBytes(
+                        Arrays.copyOf(dg.getData(), dg.getLength()));
 
-    RTPPacket synAck =
-            new RTPPacket();
+        if (!CRCUtil.validate(pkt))
+            return null;
 
-    synAck.setSyn(true);
-
-    synAck.setAckFlag(true);
-
-    synAck.setLength(localWindow);
-
-    CRCUtil.attachCRC(synAck);
-
-    byte[] synAckData =
-            synAck.toBytes();
-
-    DatagramPacket synAckPacket =
-            new DatagramPacket(
-                    synAckData,
-                    synAckData.length,
-                    clientAddress,
-                    clientPort);
-
-    socket.send(synAckPacket);
-
-    System.out.println(
-            "[SERVER] SYN+ACK enviado");
-
-    // 3. ESPERA ACK FINAL
-
-    DatagramPacket ackResponse =
-            new DatagramPacket(
-                    buffer,
-                    buffer.length);
-
-    socket.receive(ackResponse);
-
-    byte[] ackBytes =
-            new byte[ackResponse.getLength()];
-
-    System.arraycopy(
-            ackResponse.getData(),
-            0,
-            ackBytes,
-            0,
-            ackResponse.getLength());
-
-    RTPPacket ack =
-            RTPPacket.fromBytes(
-                    ackBytes);
-
-    if (!CRCUtil.validate(ack)) {
-        throw new Exception(
-                "CRC inválido no ACK");
+        return pkt;
     }
-
-    if (!ack.isAckFlag()) {
-        throw new Exception(
-                "Esperado ACK");
-    }
-
-    System.out.println(
-            "[SERVER] ACK recebido");
-
-    int negotiatedWindow =
-            Math.min(
-                    syn.getLength(),
-                    localWindow);
-
-    return new ConnectionInfo(
-            clientAddress,
-            clientPort,
-            negotiatedWindow);
-}
-
-
 }

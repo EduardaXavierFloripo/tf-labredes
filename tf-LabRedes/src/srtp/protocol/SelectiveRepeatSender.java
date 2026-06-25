@@ -1,9 +1,6 @@
-
 package srtp.protocol;
 
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -14,10 +11,18 @@ import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
 import srtp.util.CRCUtil;
 
+/**
+ * Sender Selective Repeat: mantém uma janela de até N pacotes em trânsito, com
+ * um temporizador individual por pacote. ACKs são individuais — ACK(n) confirma
+ * apenas o pacote n. Em caso de timeout individual ou NACK, retransmite somente
+ * o pacote não confirmado correspondente.
+ *
+ * O socket usa um timeout curto (poll) para que os temporizadores individuais
+ * possam ser verificados sem bloquear até 100ms a cada iteração.
+ */
 public class SelectiveRepeatSender extends Sender {
 
-    private static final int TIMEOUT = 100;
-    private static final int BUFFER_SIZE = 1024;
+    private static final int POLL = 20;
 
     public SelectiveRepeatSender(
             DatagramSocket socket,
@@ -26,7 +31,7 @@ public class SelectiveRepeatSender extends Sender {
 
         super(socket, connection);
 
-        socket.setSoTimeout(10);
+        socket.setSoTimeout(POLL);
     }
 
     @Override
@@ -39,172 +44,100 @@ public class SelectiveRepeatSender extends Sender {
         List<byte[]> chunks =
                 FileManager.splitIntoChunks(fileData);
 
+        bytesEnviados = fileData.length;
+
         int windowSize =
                 connection.getJanelaNegociada();
+
+        long inicio = System.nanoTime();
 
         int base = 0;
         int nextSeqNum = 0;
 
-        Set<Integer> ackedPackets =
-                new HashSet<>();
-
-        Map<Integer, RTPPacket> sentPackets =
-                new HashMap<>();
-
-        Map<Integer, Long> timers =
-                new HashMap<>();
+        Set<Integer> ackedPackets = new HashSet<>();
+        Map<Integer, RTPPacket> sentPackets = new HashMap<>();
+        Map<Integer, Long> timers = new HashMap<>();
 
         while (base < chunks.size()) {
 
-            // =====================
-            // ENVIA NOVOS PACOTES
-            // =====================
-
+            // Envia novos pacotes dentro da janela.
             while (nextSeqNum < base + windowSize
                     && nextSeqNum < chunks.size()) {
 
                 RTPPacket packet =
-                        new RTPPacket();
-
-                packet.setSeq(nextSeqNum);
-
-                packet.setPayload(
-                        chunks.get(nextSeqNum));
-
-                CRCUtil.attachCRC(packet);
+                        buildDataPacket(nextSeqNum, chunks);
 
                 sendPacket(packet);
+                sentPackets.put(nextSeqNum, packet);
+                timers.put(nextSeqNum, System.currentTimeMillis());
 
-                sentPackets.put(
-                        nextSeqNum,
-                        packet);
-
-                timers.put(
-                        nextSeqNum,
-                        System.currentTimeMillis());
-
-                System.out.println(
-                        "[SR-SENDER] Enviado SEQ="
-                                + nextSeqNum);
-
+                System.out.println("[SR] Enviado SEQ=" + nextSeqNum);
                 nextSeqNum++;
             }
 
-            // =====================
-            // RECEBE ACKS
-            // =====================
+            // Recebe ACK ou NACK (null = nada chegou neste poll).
+            RTPPacket resp = receiveControl();
 
-            try {
+            if (resp != null && !resp.isSyn()) {
 
-                byte[] buffer =
-                        new byte[BUFFER_SIZE];
+                if (resp.isNack()) {
 
-                DatagramPacket ackDatagram =
-                        new DatagramPacket(
-                                buffer,
-                                buffer.length);
+                    // Retransmite apenas o pacote faltante indicado.
+                    int faltante = resp.getAck();
 
-                socket.receive(ackDatagram);
+                    if (!ackedPackets.contains(faltante)
+                            && sentPackets.containsKey(faltante)) {
 
-                byte[] ackBytes =
-                        new byte[
-                                ackDatagram.getLength()
-                                ];
-
-                System.arraycopy(
-                        ackDatagram.getData(),
-                        0,
-                        ackBytes,
-                        0,
-                        ackDatagram.getLength());
-
-                RTPPacket ack =
-                        RTPPacket.fromBytes(
-                                ackBytes);
-
-                if (!CRCUtil.validate(ack))
-                    continue;
-
-                if (ack.isAckFlag()) {
-
-                    int ackNumber =
-                            ack.getAck();
-
-                    ackedPackets.add(
-                            ackNumber);
-
-                    System.out.println(
-                            "[SR-SENDER] ACK="
-                                    + ackNumber);
-
-                    while (
-                            ackedPackets.contains(
-                                    base)) {
-
-                        base++;
+                        sendPacket(sentPackets.get(faltante));
+                        timers.put(faltante, System.currentTimeMillis());
+                        retransmissoes++;
+                        System.out.println("[SR] NACK -> retransmite SEQ=" + faltante);
                     }
-                }
 
-            } catch (SocketTimeoutException ignored) {
+                } else if (resp.isAckFlag()) {
+
+                    ackedPackets.add(resp.getAck());
+                    System.out.println("[SR] ACK=" + resp.getAck());
+
+                    // Desliza a base sobre os pacotes já confirmados.
+                    while (ackedPackets.contains(base))
+                        base++;
+                }
             }
 
-            // =====================
-            // VERIFICA TIMEOUTS
-            // =====================
+            // Verifica os temporizadores individuais.
+            long agora = System.currentTimeMillis();
 
-            long now =
-                    System.currentTimeMillis();
-
-            for (int seq = base;
-                 seq < nextSeqNum;
-                 seq++) {
+            for (int seq = base; seq < nextSeqNum; seq++) {
 
                 if (ackedPackets.contains(seq))
                     continue;
 
-                Long startTime =
-                        timers.get(seq);
+                Long inicioTimer = timers.get(seq);
 
-                if (startTime == null)
-                    continue;
+                if (inicioTimer != null
+                        && agora - inicioTimer >= TIMEOUT) {
 
-                if (now - startTime >= TIMEOUT) {
-
-                    RTPPacket packet =
-                            sentPackets.get(seq);
-
-                    sendPacket(packet);
-
-                    timers.put(
-                            seq,
-                            System.currentTimeMillis());
-
-                    System.out.println(
-                            "[SR-SENDER] Retransmitido SEQ="
-                                    + seq);
+                    sendPacket(sentPackets.get(seq));
+                    timers.put(seq, System.currentTimeMillis());
+                    retransmissoes++;
+                    System.out.println("[SR] Timeout -> retransmite SEQ=" + seq);
                 }
             }
         }
 
-        System.out.println(
-                "[SR-SENDER] Arquivo enviado.");
+        closeConnection();
+
+        printStats(System.nanoTime() - inicio);
     }
 
-    private void sendPacket(
-            RTPPacket packet)
+    private RTPPacket buildDataPacket(int seq, List<byte[]> chunks)
             throws Exception {
 
-        byte[] packetData =
-                packet.toBytes();
-
-        DatagramPacket udpPacket =
-                new DatagramPacket(
-                        packetData,
-                        packetData.length,
-                        connection.getIpRemoto(),
-                        connection.getPortaRemota());
-
-        socket.send(udpPacket);
+        RTPPacket packet = new RTPPacket();
+        packet.setSeq(seq);
+        packet.setPayload(chunks.get(seq));
+        CRCUtil.attachCRC(packet);
+        return packet;
     }
 }
-

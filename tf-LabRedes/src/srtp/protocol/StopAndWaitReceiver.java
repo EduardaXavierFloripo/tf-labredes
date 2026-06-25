@@ -1,18 +1,21 @@
-
 package srtp.protocol;
 
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.util.ArrayList;
 import java.util.List;
 import srtp.connection.ConnectionInfo;
 import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
-import srtp.util.CRCUtil;
 
+/**
+ * Receiver Stop-and-Wait: aceita apenas o pacote na ordem esperada e o confirma
+ * com ACK. Pacotes com CRC inválido são descartados silenciosamente.
+ *
+ * Uma duplicata de pacote já entregue (SEQ diferente do esperado) é
+ * re-confirmada: sem isso, a perda de um ACK levaria o sender a retransmitir
+ * indefinidamente um pacote que o receiver continuaria descartando (deadlock).
+ */
 public class StopAndWaitReceiver extends Receiver {
-
-    private static final int BUFFER_SIZE = 1024;
 
     public StopAndWaitReceiver(
             DatagramSocket socket,
@@ -25,6 +28,8 @@ public class StopAndWaitReceiver extends Receiver {
     public void receiveFile(String destinationPath)
             throws Exception {
 
+        socket.setSoTimeout(0);   // bloqueia indefinidamente por dados
+
         List<byte[]> receivedChunks =
                 new ArrayList<>();
 
@@ -34,119 +39,39 @@ public class StopAndWaitReceiver extends Receiver {
 
         while (!finished) {
 
-            byte[] buffer =
-                    new byte[BUFFER_SIZE];
+            RTPPacket packet = receivePacket();
 
-            DatagramPacket udpPacket =
-                    new DatagramPacket(
-                            buffer,
-                            buffer.length);
-
-            socket.receive(udpPacket);
-
-            byte[] packetBytes =
-                    new byte[udpPacket.getLength()];
-
-            System.arraycopy(
-                    udpPacket.getData(),
-                    0,
-                    packetBytes,
-                    0,
-                    udpPacket.getLength());
-
-            RTPPacket packet =
-                    RTPPacket.fromBytes(
-                            packetBytes);
-
-            // VALIDA CRC
-
-            if (!CRCUtil.validate(packet)) {
-
-                System.out.println(
-                        "[RECEIVER] CRC inválido. Pacote descartado.");
-
+            // CRC inválido: descarta silenciosamente.
+            if (packet == null)
                 continue;
-            }
-
-            // VERIFICA SEQ
 
             if (packet.getSeq() != expectedSeq) {
 
-                System.out.println(
-                        "[RECEIVER] SEQ inesperado. Esperado="
-                                + expectedSeq
-                                + " Recebido="
-                                + packet.getSeq());
-
+                // Duplicata de pacote já entregue: re-confirma o último
+                // recebido em ordem para o sender poder avançar.
+                sendAck((expectedSeq - 1 + SEQ_SPACE) % SEQ_SPACE);
                 continue;
             }
 
-            System.out.println(
-                    "[RECEIVER] Pacote recebido SEQ="
-                            + packet.getSeq());
+            receivedChunks.add(packet.getPayload());
 
-            // SALVA PAYLOAD
+            System.out.println("[SAW-RECEIVER] Recebido SEQ=" + packet.getSeq());
 
-            receivedChunks.add(
-                    packet.getPayload());
+            sendAck(packet.getSeq());
 
-            
-            // ENVIA ACK
-          
+            expectedSeq = (expectedSeq + 1) % SEQ_SPACE;
 
-            RTPPacket ack =
-                    new RTPPacket();
-
-            ack.setAckFlag(true);
-
-            ack.setAck(
-                    packet.getSeq());
-
-            CRCUtil.attachCRC(ack);
-
-            byte[] ackBytes =
-                    ack.toBytes();
-
-            DatagramPacket ackPacket =
-                    new DatagramPacket(
-                            ackBytes,
-                            ackBytes.length,
-                            connection.getIpRemoto(),
-                            connection.getPortaRemota());
-
-            socket.send(ackPacket);
-
-            System.out.println(
-                    "[RECEIVER] ACK enviado para SEQ="
-                            + packet.getSeq());
-
-            expectedSeq++;
-
-            expectedSeq %= 16384;
-
-            
-            // ÚLTIMO PACOTE
-          
-
-            if (packet.getLength()
-                    < FileManager.CHUNK_SIZE) {
-
+            // Último pacote do stream: Length < 255.
+            if (packet.getLength() < FileManager.CHUNK_SIZE)
                 finished = true;
-            }
         }
-
-        byte[] rebuiltFile =
-                FileManager.mergeChunks(
-                        receivedChunks);
 
         FileManager.writeFile(
                 destinationPath,
-                rebuiltFile);
+                FileManager.mergeChunks(receivedChunks));
 
-        System.out.println(
-                "[RECEIVER] Arquivo salvo em: "
-                        + destinationPath);
+        System.out.println("[SAW-RECEIVER] Arquivo salvo em: " + destinationPath);
+
+        ackFinAndClose();
     }
 }
-
-

@@ -1,18 +1,18 @@
-
 package srtp.protocol;
 
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.util.ArrayList;
 import java.util.List;
 import srtp.connection.ConnectionInfo;
 import srtp.file.FileManager;
 import srtp.packet.RTPPacket;
-import srtp.util.CRCUtil;
 
+/**
+ * Receiver Go-Back-N: aceita apenas o pacote na ordem esperada e responde com
+ * ACK cumulativo. Pacotes fora de ordem são descartados e sinalizados com um
+ * NACK contendo o número do pacote esperado, conforme a especificação.
+ */
 public class GoBackNReceiver extends Receiver {
-
-    private static final int BUFFER_SIZE = 1024;
 
     public GoBackNReceiver(
             DatagramSocket socket,
@@ -25,6 +25,8 @@ public class GoBackNReceiver extends Receiver {
     public void receiveFile(String destinationPath)
             throws Exception {
 
+        socket.setSoTimeout(0);   // bloqueia indefinidamente por dados
+
         List<byte[]> receivedChunks =
                 new ArrayList<>();
 
@@ -34,108 +36,44 @@ public class GoBackNReceiver extends Receiver {
 
         while (!finished) {
 
-            byte[] buffer =
-                    new byte[BUFFER_SIZE];
+            RTPPacket packet = receivePacket();
 
-            DatagramPacket udpPacket =
-                    new DatagramPacket(
-                            buffer,
-                            buffer.length);
-
-            socket.receive(udpPacket);
-
-            byte[] packetBytes =
-                    new byte[udpPacket.getLength()];
-
-            System.arraycopy(
-                    udpPacket.getData(),
-                    0,
-                    packetBytes,
-                    0,
-                    udpPacket.getLength());
-
-            RTPPacket packet =
-                    RTPPacket.fromBytes(
-                            packetBytes);
-
-            // VALIDA CRC
-
-            if (!CRCUtil.validate(packet)) {
-
-                System.out.println(
-                        "[GBN-RECEIVER] CRC inválido.");
-
+            // CRC inválido: descarta silenciosamente.
+            if (packet == null)
                 continue;
-            }
-
-            // PACOTE ESPERADO
 
             if (packet.getSeq() == expectedSeq) {
 
-                receivedChunks.add(
-                        packet.getPayload());
+                receivedChunks.add(packet.getPayload());
 
+                System.out.println("[GBN-RECEIVER] Recebido SEQ=" + expectedSeq);
+
+                // ACK cumulativo do último pacote recebido em ordem.
+                sendAck(expectedSeq);
+
+                // Fim de stream detectado apenas na entrega em ordem.
+                if (packet.getLength() < FileManager.CHUNK_SIZE)
+                    finished = true;
+
+                expectedSeq = (expectedSeq + 1) % SEQ_SPACE;
+
+            } else {
+
+                // Fora de ordem: descarta e pede o pacote esperado via NACK.
                 System.out.println(
-                        "[GBN-RECEIVER] Recebido SEQ="
-                                + packet.getSeq());
+                        "[GBN-RECEIVER] Fora de ordem (SEQ=" + packet.getSeq()
+                                + "). NACK=" + expectedSeq);
 
-                expectedSeq++;
-
-                expectedSeq %= 16384;
-            }
-
-            // ACK CUMULATIVO
-
-            RTPPacket ack =
-                    new RTPPacket();
-
-            ack.setAckFlag(true);
-
-            
-             //ACK do último pacote recebido
-             //corretamente em sequência.
-             
-            ack.setAck(
-                    (expectedSeq - 1 + 16384)
-                            % 16384);
-
-            CRCUtil.attachCRC(ack);
-
-            byte[] ackBytes =
-                    ack.toBytes();
-
-            DatagramPacket ackPacket =
-                    new DatagramPacket(
-                            ackBytes,
-                            ackBytes.length,
-                            connection.getIpRemoto(),
-                            connection.getPortaRemota());
-
-            socket.send(ackPacket);
-
-            System.out.println(
-                    "[GBN-RECEIVER] ACK="
-                            + ack.getAck());
-
-            // FIM DO ARQUIVO
-
-            if (packet.getLength()
-                    < FileManager.CHUNK_SIZE) {
-
-                finished = true;
+                sendNack(expectedSeq);
             }
         }
 
-        byte[] rebuilt =
-                FileManager.mergeChunks(
-                        receivedChunks);
-
         FileManager.writeFile(
                 destinationPath,
-                rebuilt);
+                FileManager.mergeChunks(receivedChunks));
 
-        System.out.println(
-                "[GBN-RECEIVER] Arquivo salvo em "
-                        + destinationPath);
+        System.out.println("[GBN-RECEIVER] Arquivo salvo em: " + destinationPath);
+
+        ackFinAndClose();
     }
 }
